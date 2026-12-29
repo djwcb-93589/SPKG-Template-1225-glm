@@ -1,0 +1,2 @@
+devid=0 date="2013/05/21 09:59:19" dname=themis logtype=9 pri=6 ver=0.3.0 mod=cli from=192.0.2.15 admin=demo_operator act=登录 dsp_msg="ac 终端输出" result=成功 fwlog=0
+This line does not match a firewall template.
