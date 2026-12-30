@@ -34,11 +34,12 @@ export function fieldsFrom(input) {
   });
 }
 
+export const templateName=c=>c.name+'模板';
+
 export function selection(input, inventory) {
   const c = categoryFor(input.category);
-  const name = typeof input.name === 'string' && input.name.trim();
+  const name = templateName(c);
   const desc = input.desc ?? '';
-  check(name && name.length <= 72, '请填写不超过 72 字的模板名称。');
   check(typeof desc === 'string' && desc.length <= 400, '模板描述最多 400 字。');
   const selected = input.fieldNames;
   check(Array.isArray(selected) && selected.length && selected.length<=256, '请至少选择一个 POI 字段。');
@@ -49,5 +50,5 @@ export function selection(input, inventory) {
 
 export function metadata(c){
   const {rows,...info}=c;
-  return {...info,path:bank.path,count:rows.length};
+  return {...info,templateName:templateName(c),path:bank.path,count:rows.length};
 }

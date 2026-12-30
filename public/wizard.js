@@ -331,7 +331,7 @@ function renderRow(result,index,full=false){
     (row.corrections?.length?tip('已规范化 '+row.corrections.length+' 项','info'):'')+(issues.length?tip('需核对','warn'):'')+'</div>';
   const template=esc(row.template||'未返回模板').replaceAll('&lt;*&gt;','<em>&lt;*&gt;</em>');
   return '<div class="result-body">'+
-    (full?'<div class="summary-lane"><span class="sub-label">原始日志 <span class="muted">'+(result.meta.sample?'样本第 ':'输入第 ')+row.line+' 行</span></span>'+
+    (full?'<div class="summary-lane"><span class="sub-label">原始日志 <span class="muted">'+(row.historical?'历史样例 · '+esc(row.file)+' · 第 '+row.sourceLine:(result.meta.sample?'样本第 ':'输入第 ')+row.line)+' 行</span></span>'+
       '<button class="mini" data-action="copy-raw">'+icon('copy')+'复制原文</button></div><pre class="raw-full" id="raw-detail">'+esc(row.raw)+'</pre>':'')+
     '<div class="result-headline">'+summary+(full?'':navControls(index,result.rows.length,false))+'</div>'+
     (issues.length?'<div class="issues">'+esc(issues.map(humanIssue).join(' · '))+'</div>':'')+
@@ -375,10 +375,13 @@ function renderResult(){
       '<div class="empty">'+icon('results')+'<span>'+(r&&!ok?'当前输入或 POI 已改变。可查看上次结果，或重新解析。':'选择日志并配置 POI 后，即可开始解析。')+'</span>'+
       '</div>'));
 }
+function sampleSource(meta){
+  return esc(meta.file)+(meta.historicalCount?' 及 '+fmt(meta.historicalCount)+' 条历史样例':'');
+}
 function showFull(result,index=0) {
   state.selected=result;state.fullAll=true;
   const heading=result.meta.done<result.meta.total?'部分解析结果':'完整解析结果';
-  openDialog(heading+' '+tip(result.meta.title)+'<span class="result-file">'+esc(result.meta.file)+' · '+esc(result.meta.model)+' · '+result.meta.done+' / '+measurement(result.meta.total)+'</span>',
+  openDialog(heading+' '+tip(result.meta.title)+'<span class="result-file">'+sampleSource(result.meta)+' · '+esc(result.meta.model)+' · '+result.meta.done+' / '+measurement(result.meta.total)+'</span>',
     '<div class="modal-tools"><label class="search">'+icon('search')+'<input type="search" id="result-search" aria-label="搜索解析结果" placeholder="搜索原始日志、模板或参数"></label>'+
     '<div class="tools"><div id="full-nav"></div><button class="outline" data-action="export-result">'+icon('download')+'导出 JSON</button></div></div>'+
     '<div class="modal-body full-body"><aside id="result-lines" aria-label="日志列表"></aside><section class="detail-scroll" id="full-detail"></section></div>','full','result');
@@ -394,7 +397,7 @@ function filterResults(index) {
   $('result-lines').innerHTML=state.matches.map(i=>{
     const row=state.selected.rows[i];
     return '<button class="result-link" data-action="select-line" data-index="'+i+'"><span>第 '+(i+1)+' 条'+
-      (row.issues.length?tip('需核对','warn'):'')+'</span><small>'+esc(row.raw.slice(0,90))+'</small></button>';
+      (row.historical?tip('历史样例','info'):'')+(row.issues.length?tip('需核对','warn'):'')+'</span><small>'+esc(row.raw.slice(0,90))+'</small></button>';
   }).join('');
   setFullLine(state.matches.includes(index)?index:state.matches[0]);
 }
@@ -688,18 +691,18 @@ function renderTemplates(){
   r?.rows.forEach((row,i)=>{
     const text=row.template;
     if(!text?.trim())return;
-    if(!groups.has(text))groups.set(text,{row,i,count:0,letter:letters[row.format??groups.size]??((row.format??groups.size)+1)});
-    groups.get(text).count++;
+    if(!groups.has(row.format))groups.set(row.format,{row,i,count:0,letter:letters[row.format]??(row.format+1)});
+    groups.get(row.format).count++;
   });
-  $('template-source').innerHTML=r?statusTag(r.meta)+'<span>'+esc(r.meta.file)+' · '+measurement(r.rows.length)+' · '+
+  $('template-source').innerHTML=r?statusTag(r.meta)+'<span>'+sampleSource(r.meta)+' · 共 '+measurement(r.rows.length)+' · '+
     fmt(groups.size)+' 个子模板'+' · 已发布'+'</span><button class="outline" data-action="studio-reuse" data-id="'+esc(r.id)+'">复用解析</button>':'';
   $('template-source').hidden=!r;
-  const items=[...groups.values()].filter(item=>item.row.template.toLowerCase().includes(q));
+  const items=[...groups.values()].filter(item=>item.row.template.toLowerCase().includes(q)).sort((a,b)=>a.row.format-b.row.format);
   const size=5,start=pagination('template-footer','templatePage',items.length,'个子模板',size);
   $('template-list').innerHTML=items.length?items.slice(start,start+size).map(({row,i,count,letter})=>{
     const text=esc(row.template).replaceAll('&lt;*&gt;','<em>&lt;*&gt;</em>');
     return '<article class="pattern" data-index="'+i+'"><div class="pattern-head"><h3>子模板'+letter+
-      '</h3>'+tip('出现 '+measurement(count),'info')+'<button class="tool accent" data-action="inspect" data-index="'+i+
+      '</h3>'+tip(row.historical?'历史保留':('本次出现 '+measurement(count)),'info')+'<button class="tool accent" data-action="inspect" data-index="'+i+
       '">查看参数'+icon('right')+'</button></div><div class="template"><pre>'+text+'</pre>'+
       smallButton('copy-template','copy','复制模板')+'</div>'+renderRegex(row)+'</article>';
   }).join(''):'<div class="empty">'+icon('layers')+(groups.size?'没有匹配的模板':'该类别暂无模板，完成解析后可在此查看。')+'</div>';
@@ -708,7 +711,7 @@ $('template-search').oninput=()=>{view.templatePage=1;renderTemplates();};
 function help(){
   openDialog('使用帮助','<div class="modal-body guide">'+
     '<h3>1　查看覆盖范围</h3><p>在统计概览中按厂商、型号、模板名称或状态筛选。</p>'+
-    '<h3>2　新建日志模板</h3><p>点击「生成日志模版」，选择 POI 字段，选择日志样例并生成提取模板。切换格式可查看对应的正则表达式与参数。'+'模板与 POI 映射由模型分两阶段生成。'+'</p>'+
+    '<h3>2　新建日志模板</h3><p>点击「生成日志模版」，选择 POI 字段，选择日志样例并生成提取模板。切换格式可查看对应的正则表达式与参数。'+'系统按日志类型自动命名，模型分两阶段生成模板和 POI 映射。同一产品和日志类型下，重复的子模板只保留一份，未在本次出现的历史子模板仍可复用。'+'</p>'+
     '<h3>3　验证与发布</h3><p>在「模板验证」中选择本地日志文件，查看非空行的匹配率和未匹配样例。</p>'+
     '<h3>4　查看解析资源</h3><p>在「日志模版库」查看提取规则，在「POI 字段库」维护字段。</p></div>'+
     '<div class="modal-foot"><button class="primary" data-action="close">关闭</button></div>','','help');
@@ -1060,7 +1063,7 @@ const studio=(()=>{
   }
   function newDraft(p){
     const input={source:'preset'};
-    return {id:null,profile:p.id,name:p.name+'模板',desc:p.desc,input};
+    return {id:null,profile:p.id,name:p.category.templateName,desc:p.desc,input};
   }
   let preview=null,draft=null,step=0,variant=0,report=null,busy=null;
   const filter={status:0,product:'',q:'',days:0,page:1};
@@ -1109,7 +1112,7 @@ const studio=(()=>{
     f.page=Math.min(f.page,pages);
     const content=rows.slice((f.page-1)*size,f.page*size).map(t=>{
       const p=profile(t.profile),attr='data-id="'+esc(t.id)+'"',title=esc(t.name);
-      return '<tr><td>'+button('open',title,'s-name',attr+' title="'+title+'"')+'<small class="s-id">'+esc(t.id)+'</small></td>'+
+      return '<tr><td>'+button('open',title,'s-name',attr+' title="'+title+'"')+'<small class="s-id">'+t.formatCount+' 个子模板 · '+esc(t.id)+'</small></td>'+
         '<td>'+esc(productLabel(p))+'</td><td>'+esc(p.log.replace('（ACL）',''))+'</td><td>'+(t.fieldCount??fieldsFor(p,t).length)+'</td>'+
         '<td>'+badge(labels[t.status],['','ok','warn','grey'][t.status])+'</td><td class="s-muted">'+esc(t.updated.includes('T')?dateString(new Date(t.updated)):t.updated)+'</td>'+
         '<td><div class="s-actions">'+button('open',['','复用解析','验证','继续配置'][t.status],'link',attr)+
@@ -1126,7 +1129,7 @@ const studio=(()=>{
 
   let revision=0, saving=false, reading=false;
   const selectedFields=()=>fieldsFor(activeProfile(),draft).map(f=>f.name);
-  const configuration=()=>({category:category().key,name:draft.name,desc:draft.desc,fieldNames:selectedFields()});
+  const configuration=()=>({category:category().key,desc:draft.desc,fieldNames:selectedFields()});
   async function loadDraft(id){
     const selected=directories[state.page]&&firewallSamples[state.key]?profileForCategory(state.key):profiles[0];
     const turn=++revision;
@@ -1134,7 +1137,7 @@ const studio=(()=>{
     if(turn!==revision)return false;
     directory.filter.value='';
     directory.tree.innerHTML='';
-    draft=item;
+    draft={...item,name:profile(item.profile).category.templateName};
     report=null;preview=null;reading=false;variant=0;
     return true;
   }
@@ -1178,7 +1181,7 @@ const studio=(()=>{
   }
   async function enter(target){
     const turn=++revision;
-    if(target>1&&(!draft.name.trim()||!selectedFields().length))target=1;
+    if(target>1&&!selectedFields().length)target=1;
     if(target>1){
       const config=await request('selection',configuration());
       if(turn!==revision)return;
@@ -1197,7 +1200,7 @@ const studio=(()=>{
         }
       }
     }
-    step=target;variant=0;reading=false;page('wizard');
+    step=target;variant=target===3?Math.max(0,report.formats.findIndex(f=>f.count)):0;reading=false;page('wizard');
   }
   function renderWizard(){
     if(!draft)return;
@@ -1255,7 +1258,8 @@ const studio=(()=>{
     const field=(label,control,required=true)=>'<label class="s-field"><span>'+label+(required?' <i>*</i>':'')+'</span>'+control+'</label>';
     return '<div class="resource-library" id="wizard-layout"><div class="s-cols s-definition">'+
       '<section class="s-card s-padding s-basic"><h2>基本信息</h2>'+
-      field('模板名称','<input id="draft-name" data-control="name" required maxlength="72" value="'+esc(draft.name)+'">')+
+      field('模板名称（自动生成）','<input id="draft-name" readonly value="'+esc(draft.name)+'">',false)+
+      '<p class="s-cap">同一产品和日志类型再次发布时，保留已有子模板，自动去重并追加新格式。</p>'+
       field('描述','<textarea data-control="desc" maxlength="400" rows="2">'+esc(draft.desc)+'</textarea>',false)+'</section>'+
       '<section class="s-card s-fields"><div class="s-row s-head"><div><h2>POI 字段库</h2>'+
       '<p class="s-cap">'+esc(p.kind)+' · '+(sample?sampleCoverage(sample,fields):'共 '+fields.length+' 个字段')+'</p></div>'+
@@ -1272,8 +1276,15 @@ const studio=(()=>{
     if(input.source==='text')return !!input.text.trim();
     return true;
   }
+  function mergeNote(){
+    const m=report?.merge;
+    if(!m?.previous)return '';
+    return '<p class="s-cap" data-merge-summary>已有 '+m.previous+' 个子模板，本次重复 '+m.duplicates+
+      ' 个，新增 '+m.added+' 个。合并后共 '+m.total+' 个，发布后生效。</p>';
+  }
   function chips(formats){
-    return '<div class="s-chips">'+formats.map((f,i)=>button('variant',(f.id<0?'未匹配':(useGLM&&step===2?'预分组':'子模板')+(letters[f.id]??(f.id+1)))+'，'+fmt(f.count)+' 行',
+    return '<div class="s-chips">'+formats.map((f,i)=>button('variant',(f.id<0?'未匹配':(useGLM&&step===2?'预分组':'子模板')+(letters[f.id]??(f.id+1)))+' · '+
+      (f.origin==='retained'?'历史保留':(f.origin==='duplicate'?'重复，':f.origin==='added'?'新增，':'')+fmt(f.count)+' 行'),
       's-chip','aria-pressed="'+(i===variant)+'" data-index="'+i+'"')).join('')+'</div>';
   }
   function filesPane(){
@@ -1363,17 +1374,23 @@ const studio=(()=>{
     const changes=report.meta.corrections||[];
     return '<div class="s-cols"><section class="s-card">'+
       '<div class="s-head s-row"><div><h2>生成的提取模板（正则表达式）</h2><p class="s-cap">'+
-      (esc(report.meta.model)+' · '+esc(report.meta.file)+' · '+active.count+' 条日志 · '+active.captured.length+' 个命名分组 · '+active.available.length+' 个可提取字段 · 共 '+(report.total-report.summary.hit)+' 行未匹配')+
+      (esc(report.meta.model)+' · '+(active.origin==='retained'?'历史样例':esc(report.meta.file)+' · '+active.count+' 条日志')+' · '+active.captured.length+' 个命名分组 · '+active.available.length+' 个可提取字段 · 共 '+(report.total-report.summary.hit)+' 行未匹配')+
       '</p></div>'+button('full','查看参数','outline','','expand')+'</div>'+
       (changes.length?'<div class="s-warning" role="status">同类规则的枚举解释有差异，已按至少三分之二的一致结果调整 '+changes.length+' 项，请在发布前核对。<details><summary>查看调整</summary><pre>'+esc(JSON.stringify(changes,null,2))+'</pre></details></div>':'')+
-      chips(report.formats)+
+      (report.merge.previous?'<div class="s-detail">'+mergeNote()+'</div>':'')+chips(report.formats)+
       '<div class="s-detail"><div class="template"><pre>'+esc(active.template).replaceAll('&lt;*&gt;','<em>&lt;*&gt;</em>')+'</pre></div>'+
       '<pre class="s-code s-pattern" tabindex="0"><code>'+highlighted(active.pattern)+'</code></pre>'+
       '<details class="details-json"><summary>查看 POI 映射和模块取值限制</summary><pre class="s-code">'+esc(JSON.stringify({field_mapping:active.field_mapping,guards:active.guards},null,2))+'</pre></details>'+
       (active.available.length?'':'<div class="s-check s-warn-text">'+icon('warn')+'此子模板的样例没有提取到选定的 POI 值，请返回第一步调整。</div>')+
       '</div></section></div>';
   }
-  function fullResult(){showFull(report,report.formats[variant].firstIndex);}
+  function fullResult(){
+    const active=report.formats[variant];
+    if(active.origin!=='retained')return showFull(report,active.firstIndex);
+    const rows=report.historicalRows.filter(row=>row.format===active.id);
+    showFull({rows,fields:report.fields,defaults:{},meta:{...report.meta,title:'历史保留样例',
+      file:rows[0].file,sample:true,total:rows.length,done:rows.length}},0);
+  }
   async function generate(){
     if(busy||!preview?.canGenerate)return;
     const task=new AbortController();
@@ -1387,7 +1404,7 @@ const studio=(()=>{
       const result=await request('generate',{...configuration(),...draft.input},'POST',task.signal);
       if(busy!==task||!dialog.open||dialog.dataset.kind!=='progress'||state.page!=='wizard')return;
       report={...result,sourceFields:workspace.fieldsFor(category())};
-      variant=0;step=3;page('wizard');
+      variant=Math.max(0,report.formats.findIndex(f=>f.count));step=3;page('wizard');
     }catch(error){
       if(!task.signal.aborted)throw error;
     }finally{
@@ -1406,7 +1423,7 @@ const studio=(()=>{
     const waiting=upload&&!upload.error&&!result;
     const status=waiting?'正在验证':upload?.error?'验证失败':result?.hit?'验证完成':'无匹配';
     return '<div class="s-cols s-verification"><section class="s-card">'+
-      '<div class="s-head"><h2>上传验证文件</h2><p class="s-cap">使用第三步生成的 '+report.formats.length+' 套模板逐行验证，空白行不参与计算。</p></div>'+
+      '<div class="s-head"><h2>上传验证文件</h2><p class="s-cap">使用第三步确认的 '+report.formats.length+' 个子模板逐行验证，空白行不参与计算。</p>'+mergeNote()+'</div>'+
       '<div class="s-detail"><input type="file" id="validation-file" accept=".log,.txt,.csv,text/plain" hidden>'+
       button('pick-validation',icon('upload')+'<b>点击选择文件，或将日志文件拖拽到此处</b>'+
         '<small class="s-cap">.log / .txt / .csv · UTF-8 编码 · 每行一条日志</small>','s-drop','id="validation-drop"')+
@@ -1446,7 +1463,7 @@ const studio=(()=>{
     if(report.formats.some(f=>!f.available.length))return toast('存在无法提取任何 POI 字段的子模板，请返回第一步调整。');
     const captured=distinct(report.formats.flatMap(f=>f.available));
     openDialog('发布日志模板','<div class="modal-body"><p class="modal-info">确认将「'+esc(draft.name)+'」发布到 '+esc(product(activeProfile()))+
-      ' 的模板列表？</p><div class="s-tools">'+badge(captured.length+' 个提取字段','grey')+
+      ' 的模板列表？</p>'+mergeNote()+'<div class="s-tools">'+badge(captured.length+' 个提取字段','grey')+
       badge(report.formats.length+' 种格式变体','grey')+badge('验证匹配率 '+displayRate(result.hit,result.total),'ok')+'</div></div>'+
       footer('确认发布','studio-confirm'),'small','publish');
   }
@@ -1458,13 +1475,13 @@ const studio=(()=>{
       const saved=await request(status===1?'publish':'drafts',{
         id:draft.id,generationId:report.generationId,validationId:result?.validationId
       });
-      const existing=asset(saved.id);
-      if(existing)assets.splice(assets.indexOf(existing),1);
+      const replaced=new Set([saved.id,...(saved.removedIds??[])]);
+      for(let i=assets.length-1;i>=0;i--)if(replaced.has(assets[i].id))assets.splice(i,1);
       assets.unshift(saved);
       draft.id=saved.id;
       if(dialog.open)closeDialog();
       Object.assign(filter,{status:0,q:'',page:1,product:'',days:0});
-      page('overview');toast(status===1?'已发布到模板列表':'模板已保存为草稿');
+      page('overview');toast(status===1?'已发布，共 '+saved.formatCount+' 个子模板':'模板已保存为草稿');
     }finally{saving=false;}
   }
   function removeDraft(id){
@@ -1507,11 +1524,8 @@ const studio=(()=>{
     show('s-bell-dot',assets.some(t=>t.status===2));
   }
   function sampleField(){
-    if(!draft.name.trim()){
-      $('draft-name')?.focus();toast('请先填写模板名称');return false;
-    }
     if(!fieldsFor(activeProfile(),draft).length){toast('请至少选择一个 POI 字段');return false;}
-    draft.name=draft.name.trim();return true;
+    return true;
   }
   async function action(name,el){
     const i=Number(el.dataset.index),id=el.dataset.id;
@@ -1525,9 +1539,6 @@ const studio=(()=>{
         if(el.dataset.key===category().key)break;
         const old=activeProfile(),p=profileForCategory(el.dataset.key);
         const next=newDraft(p);
-        next.id=draft.id;
-        if(draft.name!==old.name&&draft.name!==old.name+'模板')next.name=draft.name;
-        else if(draft.id)next.name=p.name;
         if(draft.desc!==old.desc)next.desc=draft.desc;
         draft=next;invalidate();variant=0;
         renderWizard();
@@ -1586,7 +1597,7 @@ const studio=(()=>{
   }
   document.addEventListener('input',e=>{
     const el=e.target,n=el.dataset.control;
-    if(n==='name'||n==='desc'){draft[n]=el.value;invalidate();}
+    if(n==='desc'){draft.desc=el.value;invalidate();}
     if(el.id==='sample-text'){
       draft.input.text=el.value;invalidate();
       $('generate-template').disabled=true;$('sample-preview').innerHTML=previewPane();

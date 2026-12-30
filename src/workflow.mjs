@@ -4,6 +4,7 @@ import {readFileSync, mkdirSync, renameSync, writeFileSync, rmSync} from 'node:f
 import {dirname} from 'node:path';
 import {bank,categoryFor,check,fieldsFrom,metadata,selection} from './catalog.mjs';
 import {compileAuto} from './rules.mjs';
+import {mergeReport,snapshotOf} from './merge.mjs';
 
 export const limits = {bodyBytes:16*1024*1024, sampleBytes:2*1024*1024, sampleLines:5000,
   validationBytes:12*1024*1024, lineChars:16384, files:20, previewPerFormat:100};
@@ -108,8 +109,8 @@ function persist(path,data){
 }
 
 function brief(asset){
-  const {input,fields,validation,rules,snapshot,...summary}=asset;
-  return {...summary,fieldCount:summary.fieldNames.length};
+  const {input,fields,validation,rules,snapshot,aliases,...summary}=asset;
+  return {...summary,fieldCount:summary.fieldNames.length,formatCount:rules.length};
 }
 
 // One private installation. Only an explicit save/publish persists input. Validation text is never stored.
@@ -139,8 +140,14 @@ export function createWorkflow(path,client){
     check(item,'生成结果不存在或已过期，请重新生成。',404);
     return item;
   }
+  // The catalog's profile identifies a product configuration. Drafts never
+  // participate in published rule matching or the automatic union.
+  function published(key){
+    const {profile}=categoryFor(key);
+    return state.assets.filter(a=>a.status===1&&a.profile===profile&&a.category===key);
+  }
   function assetFor(id){
-    const asset=state.assets.find(t=>t.id===id);
+    const asset=state.assets.find(t=>t.id===id||t.aliases?.includes(id));
     check(asset,'找不到指定模板。',404);
     return asset;
   }
@@ -152,16 +159,31 @@ export function createWorkflow(path,client){
         '请使用当前生成结果上传验证文件，至少命中一行后再发布。',409);
       check(report.formats.every(f=>f.available.length),'存在无法返回已选 POI 的子模板，请重新选择字段。',422);
     }
+    const {name,desc,key,fieldNames,fields,source}=report;
+    const {profile}=categoryFor(key);
     const previous=input.id==null?null:assetFor(input.id);
-    // Save a separate draft when editing a published asset.
-    const id=previous && !(status===3&&previous.status===1)?previous.id:'tpl_'+randomUUID();
-    const {name,desc,key,fieldNames,fields,formats,source}=report;
-    const asset={id,profile:categoryFor(key).profile,category:key,name,desc,fieldNames,fields,
+    check(!previous||(previous.category===key&&previous.profile===profile),
+      '更新目标与所选产品或日志类型不同，请新建模板。',409);
+    const live=published(key);
+    if(status===1){
+      // No await between checking the snapshot and persisting it. A second
+      // writer must validate the new union rather than overwrite the first.
+      check(live.length===item.base.length&&live.every((a,i)=>a===item.base[i]),
+        '同类模板已经更新，请重新生成并验证合并结果。',409);
+    }
+    const draft=previous?.status===3?previous:null;
+    const owner=status===1?(live[0]??draft):draft;
+    const id=owner?.id??'tpl_'+randomUUID();
+    const retired=status===1?live.map(a=>a.id):[];
+    if(draft)retired.push(draft.id);
+    const aliases=new Set(status===1?live.flatMap(a=>[a.id,...(a.aliases??[])]):[]);
+    aliases.delete(id);
+    const asset={id,aliases:[...aliases],profile,category:key,name,desc,fieldNames,fields,
       mode:report.mode,snapshot:item.snapshot,source,input:item.input,status,updated:new Date().toISOString(),score:validation?.percent,
-      rules:formats,
+      rules:item.snapshot.formats.map(({lines,...rule})=>rule),
       validation:validation && {...validation,misses:undefined}};
-    update({assets:[asset,...state.assets.filter(a=>a.id!==id)]});
-    return brief(asset);
+    update({assets:[asset,...state.assets.filter(a=>!retired.includes(a.id))]});
+    return {...brief(asset),merge:item.snapshot.merge,removedIds:retired.filter(old=>old!==id)};
   }
   return {
     close:()=>{clearInterval(timer);sessions.clear();},
@@ -189,17 +211,19 @@ export function createWorkflow(path,client){
     },
     async generate(input,signal){
       const config=selection(input,state.fields);
-      const report=await generateGLM(client,config,input,readSamples(input,categoryFor(config.category)),
+      const batch=await generateGLM(client,config,input,readSamples(input,categoryFor(config.category)),
         limits.previewPerFormat,signal);
+      const base=published(config.category);
+      const report=mergeReport(batch,base,limits.previewPerFormat);
       const normalized={source:input.source};
       if(input.source==='files')normalized.files=documents(input,categoryFor(input.category));
       if(input.source==='text')normalized.text=input.text;
       prune();
       while(sessions.size>=24)sessions.delete(sessions.keys().next().value);
       // For model results keep a snapshot so that saving and reading do not invoke GLM again.
-      const {rows,formats,...info}=report;
-      const snapshot={rows,fields:report.fields,meta:report.meta,formats,summary:report.summary,defaults:{}};
-      sessions.set(report.generationId,{input:normalized,snapshot,
+      const {rows,historicalRows,formats,...info}=report;
+      const snapshot=snapshotOf(report);
+      sessions.set(report.generationId,{input:normalized,snapshot,base,
         report:{...info,formats:formats.map(({lines,...rule})=>rule)},expires:Date.now()+ttl});
       return report;
     },
